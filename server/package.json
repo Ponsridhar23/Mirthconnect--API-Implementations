@@ -1,0 +1,22 @@
+{
+  "name": "mirth-dashboard-server",
+  "version": "1.0.0",
+  "description": "Express proxy that bridges the React dashboard to a local Mirth Connect REST API over self-signed HTTPS",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "nodemon server.js"
+  },
+  "dependencies": {
+    "axios": "^1.7.7",
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.1",
+    "jsonwebtoken": "^9.0.3"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.7"
+  }
+}

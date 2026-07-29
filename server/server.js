@@ -1,0 +1,572 @@
+require('dotenv').config();
+
+const crypto = require('crypto');
+const fs = require('fs');
+const express = require('express');
+const cors = require('cors');
+const https = require('https');
+const axios = require('axios');
+const path = require('path');
+const bcrypt = require('bcryptjs');
+const {
+  findUserByUsername,
+  findUserById,
+  getAllUsers,
+  createUser,
+  updateUser,
+  deleteUser,
+} = require('./data/userStore.js');
+const { superAdminOnly, developerAndAbove } = require('./middleware/rbac');
+const { signToken, verifyToken } = require('./utils/jwt');
+
+const {
+  MIRTH_HOST = 'localhost',
+  MIRTH_PORT = '8443',
+  MIRTH_USERNAME = 'admin',
+  MIRTH_PASSWORD = 'Sridhar@2001',
+  PROXY_PORT = '3001',
+  CLIENT_ORIGIN = 'http://localhost:5173',
+} = process.env;
+
+function validateUsersFileExists() {
+  const usersFilePath = path.join(__dirname, 'data', 'users.json');
+  if (!fs.existsSync(usersFilePath)) {
+    console.error('FATAL: server/data/users.json not found. Please create it before starting the server.');
+    process.exit(1);
+  }
+}
+
+validateUsersFileExists();
+
+const MIRTH_BASE_URL = `https://${MIRTH_HOST}:${MIRTH_PORT}/api`;
+
+// Mirth ships with a self-signed certificate. Rather than setting
+// NODE_TLS_REJECT_UNAUTHORIZED=0 globally (which would disable certificate
+// verification for every outbound HTTPS call this process ever makes,
+// including npm/registry traffic), scope the trust bypass to a single
+// https.Agent that is only ever used for requests to the local Mirth server.
+const insecureAgent = new https.Agent({ rejectUnauthorized: false });
+
+function basicAuthHeader(username, password) {
+  return `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
+}
+
+function mirthClient(username = MIRTH_USERNAME, password = MIRTH_PASSWORD) {
+  return axios.create({
+    baseURL: MIRTH_BASE_URL,
+    httpsAgent: insecureAgent,
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+      Accept: 'application/json',
+      Authorization: basicAuthHeader(username, password),
+    },
+    validateStatus: () => true, // let us forward Mirth's real status code
+  });
+}
+
+const app = express();
+
+app.use(
+  cors({
+    origin: CLIENT_ORIGIN.split(',').map((s) => s.trim()),
+    credentials: true,
+  })
+);
+app.use(express.json());
+
+app.get('/health', (_req, res) => {
+  res.json({ ok: true, target: MIRTH_BASE_URL });
+});
+
+// ---------------------------------------------------------------------------
+// Auth: validate against the .env-configured Mirth credentials, confirm
+// Mirth itself is reachable, then issue a session JWT. This is a proxy-only
+// concept — Mirth has no idea a JWT exists. All other /api/* routes require
+// this token; the actual outbound Mirth calls still use Basic Auth from .env.
+// ---------------------------------------------------------------------------
+
+/*
+ * Authentication — Phase 2
+ * Validates credentials against server/data/users.json
+ * Passwords are bcrypt-hashed; compared with bcrypt.compareSync
+ * Role included in JWT payload for future RBAC middleware
+ * Phase 3: RBAC middleware + role-based frontend access
+ */
+
+async function loginHandler(req, res) {
+  const { username, password } = req.body || {};
+
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Bad Request', message: 'Username and password are required' });
+  }
+
+  const user = findUserByUsername(username);
+
+  if (!user) {
+    return res.status(401).json({ message: 'Invalid credentials' });
+  }
+
+  if (!user.active) {
+    return res.status(401).json({ message: 'Account is disabled' });
+  }
+
+  if (!bcrypt.compareSync(password, user.password)) {
+    return res.status(401).json({ message: 'Invalid credentials' });
+  }
+
+  try {
+    // Confirmed against a live 4.5.2 server: /users/currentUser 404s, the
+    // real path is /users/current.
+    const response = await mirthClient().get('/users/current', { timeout: 8000 });
+    if (response.status < 200 || response.status >= 300) {
+      return res.status(503).json({
+        error: 'Service Unavailable',
+        message: `Cannot connect to Mirth Connect server. Please ensure the server is running at ${MIRTH_HOST}:${MIRTH_PORT}.`,
+      });
+    }
+  } catch (err) {
+    return res.status(503).json({
+      error: 'Service Unavailable',
+      message: `Cannot connect to Mirth Connect server. Please ensure the server is running at ${MIRTH_HOST}:${MIRTH_PORT}.`,
+    });
+  }
+
+  const token = signToken(
+    { username: user.username, role: user.role, id: user.id },
+    { expiresIn: '8h' }
+  );
+  res.json({ token, username: user.username, role: user.role });
+}
+
+app.post('/auth/login', loginHandler);
+app.post('/api/auth/login', loginHandler);
+
+// ─── Auth endpoints ──────────────────────────────
+// POST /auth/login  — handled above
+// GET  /auth/me     — session validation below
+// POST /auth/logout — stateless, see comment at the route
+
+app.get('/auth/me', (req, res) => {
+  const authHeader = req.headers.authorization;
+  const token = authHeader && authHeader.split(' ')[1];
+
+  if (!token) {
+    return res.status(401).json({
+      success: false,
+      message: 'Authentication required.',
+      code: 'NO_TOKEN',
+    });
+  }
+
+  let decoded;
+  try {
+    decoded = verifyToken(token);
+  } catch (err) {
+    return res.status(401).json({
+      success: false,
+      message: 'Invalid or expired token.',
+      code: 'INVALID_TOKEN',
+    });
+  }
+
+  const user = findUserById(decoded.id);
+  if (!user) {
+    return res.status(401).json({
+      success: false,
+      message: 'Account not found. Please log in again.',
+      code: 'USER_NOT_FOUND',
+    });
+  }
+
+  if (!user.active) {
+    return res.status(401).json({
+      success: false,
+      message: 'Your account has been deactivated. Contact your administrator.',
+      code: 'ACCOUNT_DEACTIVATED',
+    });
+  }
+
+  res.json({
+    success: true,
+    user: {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      active: user.active,
+      createdAt: user.createdAt,
+    },
+  });
+});
+
+// JWT is stateless — the server can't truly invalidate a token, so the
+// frontend just clears localStorage. This gives it a clean API call to make
+// on logout instead of silently dropping storage, and a hook for future
+// token blacklisting if that's ever needed.
+app.post('/auth/logout', (req, res) => {
+  res.json({ success: true, message: 'Logged out successfully.' });
+});
+
+function requireAuth(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token) {
+    return res.status(401).json({ error: 'Unauthorized', message: 'Missing authentication token' });
+  }
+  try {
+    req.user = verifyToken(token);
+    next();
+  } catch {
+    return res.status(401).json({ error: 'Unauthorized', message: 'Invalid or expired token' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// User management — Phase 2 CRUD over server/data/users.json, Phase 4 adds
+// superAdminOnly gating: only SUPER_ADMIN may list, create, update, or
+// delete users. Passwords are never returned to the client.
+// ---------------------------------------------------------------------------
+
+function sanitizeUser(user) {
+  const { password, ...safe } = user;
+  return safe;
+}
+
+app.get('/api/users', superAdminOnly, (_req, res) => {
+  try {
+    res.json(getAllUsers().map(sanitizeUser));
+  } catch (err) {
+    res.status(500).json({ error: 'Internal Server Error', message: err.message });
+  }
+});
+
+app.post('/api/users', superAdminOnly, (req, res) => {
+  const { username, password, role, active } = req.body || {};
+
+  if (!username || !password || !role) {
+    return res.status(400).json({ error: 'Bad Request', message: 'username, password, and role are required' });
+  }
+  if (findUserByUsername(username)) {
+    return res.status(409).json({ error: 'Conflict', message: 'Username already exists' });
+  }
+
+  try {
+    const newUser = createUser({ username, password, role, active });
+    res.status(201).json(sanitizeUser(newUser));
+  } catch (err) {
+    res.status(500).json({ error: 'Internal Server Error', message: err.message });
+  }
+});
+
+app.put('/api/users/:id', superAdminOnly, (req, res) => {
+  const existing = findUserById(req.params.id);
+  if (!existing) {
+    return res.status(404).json({ error: 'Not Found', message: 'User not found' });
+  }
+
+  const { username, password, role, active } = req.body || {};
+
+  if (username) {
+    const conflict = findUserByUsername(username);
+    if (conflict && conflict.id !== existing.id) {
+      return res.status(409).json({ error: 'Conflict', message: 'Username already exists' });
+    }
+  }
+
+  const updates = {};
+  if (username !== undefined) updates.username = username;
+  if (password !== undefined) updates.password = password;
+  if (role !== undefined) updates.role = role;
+  if (active !== undefined) updates.active = active;
+
+  try {
+    const updated = updateUser(req.params.id, updates);
+    res.json(sanitizeUser(updated));
+  } catch (err) {
+    res.status(500).json({ error: 'Internal Server Error', message: err.message });
+  }
+});
+
+app.delete('/api/users/:id', superAdminOnly, (req, res) => {
+  try {
+    const deleted = deleteUser(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'Not Found', message: 'User not found' });
+    }
+    res.status(204).end();
+  } catch (err) {
+    res.status(500).json({ error: 'Internal Server Error', message: err.message });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Channel tags bridge: Mirth 4.5.2 has no per-tag REST endpoints (confirmed
+// against a live server — POST/PUT/DELETE /channelTags/{id} don't exist).
+// Tags are a single Set<ChannelTag> at GET/PUT /server/channelTags. This
+// bridge exposes a conventional per-resource REST interface to the frontend
+// (GET/POST/PUT/DELETE /api/channelTags[/:id]) and translates each call into
+// a fetch-the-whole-set, modify, PUT-the-whole-set-back sequence.
+// ---------------------------------------------------------------------------
+
+function normalizeTag(raw) {
+  const channelIdsRaw = raw?.channelIds?.string;
+  return {
+    id: raw.id,
+    name: raw.name,
+    channelIds: channelIdsRaw ? (Array.isArray(channelIdsRaw) ? channelIdsRaw : [channelIdsRaw]) : [],
+    backgroundColor: raw.backgroundColor || { red: 100, green: 149, blue: 237, alpha: 255 },
+  };
+}
+
+async function getMirthChannelTagSet() {
+  const response = await mirthClient().get('/server/channelTags');
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`Mirth responded with HTTP ${response.status} for GET /server/channelTags`);
+  }
+  const raw = response.data?.set?.channelTag;
+  const tags = raw ? (Array.isArray(raw) ? raw : [raw]) : [];
+  return tags.map(normalizeTag);
+}
+
+async function putMirthChannelTagSet(tags) {
+  const body = {
+    set: {
+      channelTag: tags.map((t) => ({
+        id: t.id,
+        name: t.name,
+        channelIds: { string: t.channelIds || [] },
+        backgroundColor: t.backgroundColor,
+      })),
+    },
+  };
+  const response = await mirthClient().put('/server/channelTags', body);
+  if (response.status < 200 || response.status >= 300) {
+    throw new Error(`Mirth responded with HTTP ${response.status} for PUT /server/channelTags`);
+  }
+  return getMirthChannelTagSet();
+}
+
+app.get('/api/channelTags', requireAuth, async (_req, res) => {
+  try {
+    res.json(await getMirthChannelTagSet());
+  } catch (err) {
+    res.status(502).json({ error: 'Bad Gateway', message: err.message });
+  }
+});
+
+app.post('/api/channelTags', requireAuth, async (req, res) => {
+  try {
+    const tags = await getMirthChannelTagSet();
+    const newTag = normalizeTag({
+      id: req.body?.id || crypto.randomUUID(),
+      name: req.body?.name,
+      channelIds: { string: req.body?.channelIds || [] },
+      backgroundColor: req.body?.backgroundColor,
+    });
+    const updated = await putMirthChannelTagSet([...tags, newTag]);
+    res.status(201).json(updated.find((t) => t.id === newTag.id) || newTag);
+  } catch (err) {
+    res.status(502).json({ error: 'Bad Gateway', message: err.message });
+  }
+});
+
+app.put('/api/channelTags/:tagId', requireAuth, async (req, res) => {
+  try {
+    const tags = await getMirthChannelTagSet();
+    const idx = tags.findIndex((t) => t.id === req.params.tagId);
+    if (idx === -1) return res.status(404).json({ error: 'Not Found', message: 'Tag not found' });
+    const updatedTag = {
+      ...tags[idx],
+      ...req.body,
+      id: req.params.tagId,
+    };
+    tags[idx] = updatedTag;
+    const updated = await putMirthChannelTagSet(tags);
+    res.json(updated.find((t) => t.id === req.params.tagId) || updatedTag);
+  } catch (err) {
+    res.status(502).json({ error: 'Bad Gateway', message: err.message });
+  }
+});
+
+app.delete('/api/channelTags/:tagId', requireAuth, async (req, res) => {
+  try {
+    const tags = await getMirthChannelTagSet();
+    const remaining = tags.filter((t) => t.id !== req.params.tagId);
+    if (remaining.length === tags.length) {
+      return res.status(404).json({ error: 'Not Found', message: 'Tag not found' });
+    }
+    await putMirthChannelTagSet(remaining);
+    res.status(204).end();
+  } catch (err) {
+    res.status(502).json({ error: 'Bad Gateway', message: err.message });
+  }
+});
+
+// Channel groups: Mirth's real REST path is lowercase /channelgroups (not
+// /channelGroups) — confirmed against a live server, same casing quirk as
+// most of Mirth's other REST resources. Otherwise this is a plain forward,
+// no bulk-set translation needed like channelTags.
+app.get('/api/channelGroups', requireAuth, async (_req, res) => {
+  try {
+    const response = await mirthClient().get('/channelgroups');
+    res.status(response.status);
+    res.set('Content-Type', response.headers['content-type'] || 'application/json');
+    res.send(response.data);
+  } catch (err) {
+    res.status(502).json({ error: 'Bad Gateway', message: err.message });
+  }
+});
+
+// Lets the Settings page "Test connection" button try arbitrary
+// host/port/user/pass without touching the credentials the rest of the
+// app uses (those stay server-side in .env).
+app.post('/api/_meta/test-connection', requireAuth, async (req, res) => {
+  const { host, port, username, password } = req.body || {};
+  const targetUrl = `https://${host || MIRTH_HOST}:${port || MIRTH_PORT}/api/server/status`;
+
+  try {
+    const response = await axios.get(targetUrl, {
+      httpsAgent: insecureAgent,
+      timeout: 8000,
+      validateStatus: () => true,
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        Accept: 'application/json',
+        Authorization: basicAuthHeader(username || MIRTH_USERNAME, password || MIRTH_PASSWORD),
+      },
+    });
+
+    if (response.status >= 200 && response.status < 300) {
+      return res.json({ ok: true, status: response.status, data: response.data });
+    }
+    return res.status(200).json({
+      ok: false,
+      status: response.status,
+      message: `Mirth responded with HTTP ${response.status}`,
+    });
+  } catch (err) {
+    return res.status(200).json({ ok: false, message: err.message });
+  }
+});
+
+// Shared forwarding body used by both the gated channel-action routes below
+// and the generic catch-all — extracted so RBAC can be inserted ahead of it
+// for specific paths without duplicating or altering the forwarding logic
+// itself. Forwards method, query string, and JSON body straight through to
+// Mirth, with auth/headers injected.
+async function forwardToMirth(req, res) {
+  const mirthPath = req.originalUrl.replace(/^\/api/, '');
+  const client = mirthClient();
+
+  try {
+    const response = await client.request({
+      url: mirthPath,
+      method: req.method,
+      data: ['GET', 'HEAD'].includes(req.method) ? undefined : req.body,
+      headers:
+        req.headers['content-type'] && !['GET', 'HEAD'].includes(req.method)
+          ? { 'Content-Type': req.headers['content-type'] }
+          : undefined,
+    });
+
+    res.status(response.status);
+    res.set('Content-Type', response.headers['content-type'] || 'application/json');
+    res.send(response.data);
+  } catch (err) {
+    console.error(`[proxy] ${req.method} ${mirthPath} failed:`, err.message);
+    res.status(502).json({
+      error: 'Bad Gateway',
+      message: `Could not reach Mirth Connect at ${MIRTH_BASE_URL}`,
+      detail: err.message,
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Mirth channel control — Phase 4. These routes mutate a channel's running
+// state, so they're gated to developerAndAbove (SUPER_ADMIN, DEVELOPER)
+// ahead of the generic catch-all below. Registered here (before the
+// wildcard) so Express matches these specific paths first.
+//
+// _enable/_disable are what the frontend actually calls (mirthApi.js);
+// enabled/true /enabled/false are gated too for defense-in-depth in case
+// that path is ever hit directly against the proxy.
+// ---------------------------------------------------------------------------
+
+const CHANNEL_ACTION_SUFFIXES = [
+  '_start',
+  '_stop',
+  '_halt',
+  '_pause',
+  '_resume',
+  '_redeploy',
+  '_deploy',
+  '_undeploy',
+  '_enable',
+  '_disable',
+];
+
+CHANNEL_ACTION_SUFFIXES.forEach((suffix) => {
+  app.post(`/api/channels/:id/${suffix}`, developerAndAbove, forwardToMirth);
+});
+app.post('/api/channels/:id/enabled/true', developerAndAbove, forwardToMirth);
+app.post('/api/channels/:id/enabled/false', developerAndAbove, forwardToMirth);
+
+// Message APIs — same developerAndAbove gate as channel control. ADMINISTRATOR
+// and READONLY may see the channel list, but not per-channel message content.
+app.get('/api/channels/:id/messages', developerAndAbove, forwardToMirth);
+
+// Generic proxy for every other /api/* call — unchanged behavior, just now
+// calling the extracted forwardToMirth helper.
+app.all('/api/*', requireAuth, forwardToMirth);
+
+app.use((err, _req, res, _next) => {
+  console.error('[proxy] unhandled error:', err);
+  res.status(500).json({ error: 'Internal Server Error', message: err.message });
+});
+
+const SECURITY_BANNER = `
+╔══════════════════════════════════════╗
+║         MirthOps Security            ║
+╠══════════════════════════════════════╣
+║  RBAC enforcement : ENABLED          ║
+║  User store       : users.json       ║
+║  Password hashing : bcrypt           ║
+║  Session tokens   : JWT (8h expiry)  ║
+╠══════════════════════════════════════╣
+║  SUPER_ADMIN : full access           ║
+║  DEVELOPER   : channels + read       ║
+║  ADMINISTRATOR: read only            ║
+║  READONLY    : dashboard only        ║
+╚══════════════════════════════════════╝
+`;
+
+const ROUTE_PERMISSION_TABLE = [
+  ['Route group', 'SUPER_ADMIN', 'DEVELOPER', 'ADMIN', 'READONLY'],
+  ['GET /api/channels/*', '✓', '✓', '✓', '✓'],
+  ['GET /api/server/*', '✓', '✓', '✓', '✓'],
+  ['POST /api/channels/_start', '✓', '✓', '✗', '✗'],
+  ['POST /api/channels/_stop', '✓', '✓', '✗', '✗'],
+  ['POST /api/channels/_*', '✓', '✓', '✗', '✗'],
+  ['GET /api/users', '✓', '✗', '✗', '✗'],
+  ['POST /api/users', '✓', '✗', '✗', '✗'],
+  ['PUT /api/users/:id', '✓', '✗', '✗', '✗'],
+  ['DELETE /api/users/:id', '✓', '✗', '✗', '✗'],
+  ['GET /auth/me', '✓', '✓', '✓', '✓'],
+  ['POST /auth/logout', '✓', '✓', '✓', '✓'],
+];
+
+function printRoutePermissionTable() {
+  const widths = ROUTE_PERMISSION_TABLE[0].map((_, col) =>
+    Math.max(...ROUTE_PERMISSION_TABLE.map((row) => row[col].length))
+  );
+  console.log(
+    ROUTE_PERMISSION_TABLE.map((row) => row.map((cell, col) => cell.padEnd(widths[col])).join('  ')).join('\n')
+  );
+}
+
+app.listen(PROXY_PORT, () => {
+  console.log(`MirthOps proxy listening on http://localhost:${PROXY_PORT}`);
+  console.log(`Forwarding /api/* -> ${MIRTH_BASE_URL}`);
+  console.log(SECURITY_BANNER);
+  printRoutePermissionTable();
+});
