@@ -3,6 +3,7 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import {
   Activity,
   ArrowLeftRight,
+  Bell,
   ChevronLeft,
   ChevronRight,
   LayoutDashboard,
@@ -20,6 +21,7 @@ const NAV_ITEMS = [
   { to: '/channels', label: 'Channels', icon: Activity, page: 'channels' },
   { to: '/messages', label: 'Messages', icon: MessageSquare, page: 'messages' },
   { to: '/server', label: 'Server Status', icon: Server, page: 'server' },
+  { to: '/alerts', label: 'Alerts', icon: Bell, page: 'alerts' },
   { to: '/settings', label: 'Settings', icon: SettingsIcon, page: 'settings' },
   { to: '/users', label: 'User Management', icon: Users, page: 'users' },
 ];

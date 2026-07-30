@@ -15,6 +15,7 @@ import MessageBrowser from './pages/MessageBrowser.jsx';
 import ServerStatus from './pages/ServerStatus.jsx';
 import Settings from './pages/Settings.jsx';
 import Users from './pages/Users.jsx';
+import Alerts from './pages/Alerts.jsx';
 import { fetchServerStatus } from './api/mirthApi.js';
 import { useServer } from './context/ServerContext.jsx';
 
@@ -113,6 +114,16 @@ export default function App() {
             <RequireServer>
               <ProtectedPage requiredPage="server">
                 <ServerStatus />
+              </ProtectedPage>
+            </RequireServer>
+          }
+        />
+        <Route
+          path="/alerts"
+          element={
+            <RequireServer>
+              <ProtectedPage requiredPage="alerts">
+                <Alerts />
               </ProtectedPage>
             </RequireServer>
           }

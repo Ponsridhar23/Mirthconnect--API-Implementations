@@ -15,6 +15,7 @@ import {
 import { useAuth } from '../context/AuthContext.jsx';
 import { useTheme } from '../context/ThemeContext.jsx';
 import { useSettings } from '../context/SettingsContext.jsx';
+import { MIN_USERNAME_LENGTH } from '../utils/validators.js';
 
 const FEATURES = [
   { icon: Activity, title: 'Real-time Channel Monitoring', desc: 'Live status, queues, and throughput at a glance' },
@@ -71,8 +72,12 @@ export default function Login() {
 
   function validate() {
     const errors = {};
+    // Presence and length only. The format rule belongs on the Add/Edit User
+    // form, where an account is created — rejecting a malformed username here
+    // would just tell an attacker which shapes are worth trying.
     if (!username.trim()) errors.username = 'Username is required';
-    else if (username.trim().length < 3) errors.username = 'Username must be at least 3 characters';
+    else if (username.trim().length < MIN_USERNAME_LENGTH)
+      errors.username = `Username must be at least ${MIN_USERNAME_LENGTH} characters`;
     if (!password) errors.password = 'Password is required';
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
@@ -88,11 +93,21 @@ export default function Login() {
       await login(username.trim(), password);
       navigate(location.state?.from?.pathname || '/select-server', { replace: true });
     } catch (err) {
-      if (err.response?.status === 401) {
+      const status = err.response?.status;
+      const serverMessage = err.response?.data?.message;
+
+      if (status === 401) {
+        // Deliberately generic: the server returns the same body for an
+        // unknown address and a wrong password so accounts can't be
+        // enumerated, and the UI must not undo that.
         setError('Invalid credentials. Please check your username and password.');
-      } else if (err.response?.status === 503) {
+      } else if (status === 400 || status === 403) {
+        // 400 = malformed request, 403 = ACCOUNT_DEACTIVATED. Both carry a
+        // specific, safe-to-display reason from the server.
+        setError(serverMessage || 'Unable to sign in. Please check your details and try again.');
+      } else if (status === 503) {
         setError(
-          err.response?.data?.message ||
+          serverMessage ||
             'Cannot connect to Mirth Connect server. Please ensure the server is running at localhost:8443.'
         );
       } else {
@@ -155,16 +170,19 @@ export default function Login() {
 
           <form onSubmit={handleSubmit} noValidate className="space-y-4">
             <div>
-              <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400">
+              <label htmlFor="username" className="mb-1 block text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400">
                 Username
               </label>
               <div className="relative">
                 <User size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 dark:text-slate-500" />
                 <input
+                  id="username"
+                  name="username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   autoComplete="username"
-                  placeholder="admin"
+                  placeholder="Enter your username"
+                  aria-invalid={!!fieldErrors.username}
                   className={`w-full rounded-md border py-2.5 pl-9 pr-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${
                     fieldErrors.username
                       ? 'border-red-400 dark:border-red-500'

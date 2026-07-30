@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Eye, EyeOff, Loader2, UserPlus, X } from 'lucide-react';
 import { useCreateUser, useUpdateUser } from '../hooks/useUsers.js';
+import { isValidEmail, isValidUsername, MIN_USERNAME_LENGTH } from '../utils/validators.js';
 
 const ROLE_OPTIONS = [
   { value: 'SUPER_ADMIN', dot: 'bg-purple-500' },
@@ -9,8 +10,6 @@ const ROLE_OPTIONS = [
   { value: 'READONLY', dot: 'bg-gray-400' },
 ];
 
-const USERNAME_RE = /^[A-Za-z0-9_]+$/;
-
 export default function UserModal({ isOpen, mode, user, onClose, onSuccess }) {
   const isEdit = mode === 'edit';
   const createMutation = useCreateUser();
@@ -18,10 +17,14 @@ export default function UserModal({ isOpen, mode, user, onClose, onSuccess }) {
   const mutation = isEdit ? updateMutation : createMutation;
 
   const [username, setUsername] = useState(isEdit ? user?.username || '' : '');
+  const [email, setEmail] = useState(isEdit ? user?.email || '' : '');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState(isEdit ? user?.role || 'READONLY' : 'READONLY');
+  const [receiveEmailAlerts, setReceiveEmailAlerts] = useState(
+    isEdit ? user?.receiveEmailAlerts !== false : true
+  );
   const [active, setActive] = useState(isEdit ? user?.active !== false : true);
   const [errors, setErrors] = useState({});
   const [formError, setFormError] = useState('');
@@ -32,11 +35,18 @@ export default function UserModal({ isOpen, mode, user, onClose, onSuccess }) {
 
   function validate() {
     const next = {};
-    const trimmedUsername = username.trim();
 
-    if (!trimmedUsername) next.username = 'Username is required';
-    else if (trimmedUsername.length < 3) next.username = 'Username must be at least 3 characters';
-    else if (!USERNAME_RE.test(trimmedUsername)) next.username = 'Only letters, numbers, and underscores allowed';
+    // Username authenticates, so it is format-checked here as well as on the
+    // server. Uniqueness can only be decided server-side, which answers with
+    // 409 and surfaces via formError.
+    if (!username.trim()) next.username = 'Username is required';
+    else if (!isValidUsername(username))
+      next.username = `At least ${MIN_USERNAME_LENGTH} characters, letters, numbers, and underscores only`;
+
+    // Email never authenticates — it is the destination for monitoring alert
+    // emails — but it is mandatory, format-checked, and unique all the same.
+    if (!email.trim()) next.email = 'Email address is required';
+    else if (!isValidEmail(email)) next.email = 'Enter a valid email address';
 
     if (!isEdit && !password) {
       next.password = 'Password is required';
@@ -54,12 +64,22 @@ export default function UserModal({ isOpen, mode, user, onClose, onSuccess }) {
     return Object.keys(next).length === 0;
   }
 
+  // Reused by the Name and Email inputs so both keep the exact styling the
+  // form already used, error state included.
+  function inputClass(hasError) {
+    return `w-full rounded-md border py-2 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${
+      hasError ? 'border-red-400 dark:border-red-500' : 'border-gray-300 dark:border-slate-600'
+    } bg-white text-gray-900 dark:bg-slate-800 dark:text-white`;
+  }
+
   async function handleSubmit(e) {
     e.preventDefault();
     setFormError('');
     if (!validate()) return;
 
-    const payload = { username: username.trim(), role, active };
+    const payload = { username: username.trim(), email: email.trim(), role, active, receiveEmailAlerts };
+    // password is omitted entirely when editing and left blank — that absence
+    // is what tells the API to leave the stored hash untouched.
     if (!isEdit || password) {
       payload.password = password;
     }
@@ -107,12 +127,27 @@ export default function UserModal({ isOpen, mode, user, onClose, onSuccess }) {
             <input
               value={username}
               onChange={(e) => setUsername(e.target.value)}
+              autoComplete="username"
               placeholder="Enter username"
-              className={`w-full rounded-md border py-2 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${
-                errors.username ? 'border-red-400 dark:border-red-500' : 'border-gray-300 dark:border-slate-600'
-              } bg-white text-gray-900 dark:bg-slate-800 dark:text-white`}
+              className={inputClass(errors.username)}
             />
             {errors.username && <p className="mt-1 text-xs text-red-500">{errors.username}</p>}
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-400">
+              Email Address
+            </label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="email"
+              placeholder="you@example.com"
+              aria-invalid={!!errors.email}
+              className={inputClass(errors.email)}
+            />
+            {errors.email && <p className="mt-1 text-xs text-red-500">{errors.email}</p>}
           </div>
 
           <div>
@@ -179,6 +214,16 @@ export default function UserModal({ isOpen, mode, user, onClose, onSuccess }) {
               <span className="text-xs text-gray-400 dark:text-slate-500">Selected role color</span>
             </div>
           </div>
+
+          <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-slate-400">
+            <input
+              type="checkbox"
+              checked={receiveEmailAlerts}
+              onChange={(e) => setReceiveEmailAlerts(e.target.checked)}
+              className="h-4 w-4 rounded border-gray-300 accent-blue-600 dark:border-slate-600"
+            />
+            Receive Email Alerts
+          </label>
 
           <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-slate-400">
             <input

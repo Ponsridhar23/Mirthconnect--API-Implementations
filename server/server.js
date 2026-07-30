@@ -10,14 +10,26 @@ const path = require('path');
 const bcrypt = require('bcryptjs');
 const {
   findUserByUsername,
+  usernameExists,
+  emailExists,
   findUserById,
   getAllUsers,
   createUser,
   updateUser,
   deleteUser,
 } = require('./data/userStore.js');
-const { superAdminOnly, developerAndAbove } = require('./middleware/rbac');
+const { superAdminOnly, developerAndAbove, ROLES } = require('./middleware/rbac');
+const monitoringConfig = require('./config/monitoring');
+const monitoringService = require('./services/monitoringService');
+const scheduler = require('./services/scheduler');
 const { signToken, verifyToken } = require('./utils/jwt');
+const {
+  isValidEmail,
+  isValidUsername,
+  isNonEmptyString,
+  MIN_PASSWORD_LENGTH,
+  MIN_USERNAME_LENGTH,
+} = require('./utils/validators');
 
 const {
   MIRTH_HOST = 'localhost',
@@ -91,6 +103,9 @@ app.get('/health', (_req, res) => {
  * Passwords are bcrypt-hashed; compared with bcrypt.compareSync
  * Role included in JWT payload for future RBAC middleware
  * Phase 3: RBAC middleware + role-based frontend access
+ * Phase 6: username is the sole login identifier. email is mandatory and
+ *   unique on every account, but exists only as a destination for the future
+ *   Outlook SMTP alert notifications — it is never used to authenticate.
  */
 
 async function loginHandler(req, res) {
@@ -102,16 +117,27 @@ async function loginHandler(req, res) {
 
   const user = findUserByUsername(username);
 
+  // Unknown username and wrong password return the same 401 body on purpose:
+  // a distinguishable response would let an unauthenticated caller enumerate
+  // which accounts exist on this dashboard.
   if (!user) {
     return res.status(401).json({ message: 'Invalid credentials' });
   }
 
-  if (!user.active) {
-    return res.status(401).json({ message: 'Account is disabled' });
-  }
-
   if (!bcrypt.compareSync(password, user.password)) {
     return res.status(401).json({ message: 'Invalid credentials' });
+  }
+
+  // Checked after the password rather than before it, so "this account is
+  // disabled" is only ever disclosed to someone who already proved they hold
+  // the credentials — otherwise the distinct status code reintroduces the
+  // account enumeration the uniform 401 above exists to prevent.
+  if (user.active !== true) {
+    return res.status(403).json({
+      success: false,
+      message: 'Your account has been deactivated. Contact your administrator.',
+      code: 'ACCOUNT_DEACTIVATED',
+    });
   }
 
   try {
@@ -131,11 +157,15 @@ async function loginHandler(req, res) {
     });
   }
 
+  // Unchanged JWT implementation — same secret, same signer, same 8h expiry.
+  // username is the identity claim; email rides along so downstream alerting
+  // has the recipient without a second store lookup. id/role remain what
+  // middleware/rbac.js authorizes on.
   const token = signToken(
-    { username: user.username, role: user.role, id: user.id },
+    { username: user.username, email: user.email, role: user.role, id: user.id },
     { expiresIn: '8h' }
   );
-  res.json({ token, username: user.username, role: user.role });
+  res.json({ token, username: user.username, email: user.email, role: user.role });
 }
 
 app.post('/auth/login', loginHandler);
@@ -191,8 +221,10 @@ app.get('/auth/me', (req, res) => {
     user: {
       id: user.id,
       username: user.username,
+      email: user.email,
       role: user.role,
       active: user.active,
+      receiveEmailAlerts: user.receiveEmailAlerts,
       createdAt: user.createdAt,
     },
   });
@@ -231,6 +263,84 @@ function sanitizeUser(user) {
   return safe;
 }
 
+// ---------------------------------------------------------------------------
+// Field validators shared by the create and update routes.
+//
+// Each returns an { status, body } problem descriptor or null, so the two
+// handlers express their rules as a single short-circuiting chain instead of
+// duplicating the same checks with slightly different wording. Every rule is
+// enforced here regardless of what the form already checked — the client's
+// validation is a convenience, not a control.
+// ---------------------------------------------------------------------------
+
+function badRequest(message) {
+  return { status: 400, body: { error: 'Bad Request', message } };
+}
+
+/**
+ * Username is the login identifier, so it must be unique — a duplicate would
+ * make findUserByUsername ambiguous. Comparison is case-insensitive, so
+ * "Admin" collides with "admin".
+ *
+ * @param {unknown} username
+ * @param {string} [exceptId] Record to ignore, so an edit that leaves the
+ *   username unchanged doesn't collide with itself.
+ */
+function findUsernameProblem(username, exceptId) {
+  if (!isValidUsername(username)) {
+    return badRequest(
+      `Username must be at least ${MIN_USERNAME_LENGTH} characters and contain only letters, numbers, and underscores`
+    );
+  }
+  if (usernameExists(username, exceptId)) {
+    return { status: 409, body: { error: 'Conflict', message: 'Username already exists' } };
+  }
+  return null;
+}
+
+/**
+ * Email never authenticates anyone, but it must still be unique: it is the
+ * delivery address for alert notifications, and a duplicate would leave two
+ * accounts receiving the same mail with no way to tell them apart.
+ *
+ * @param {unknown} email
+ * @param {string} [exceptId] Record to ignore, so an edit that leaves the
+ *   address unchanged doesn't collide with itself.
+ */
+function findEmailProblem(email, exceptId) {
+  if (!isValidEmail(email)) {
+    return badRequest('Please enter a valid email address');
+  }
+  if (emailExists(email, exceptId)) {
+    return { status: 409, body: { error: 'Conflict', message: 'Email address already exists' } };
+  }
+  return null;
+}
+
+function findRoleProblem(role) {
+  const allowed = Object.values(ROLES);
+  if (!allowed.includes(role)) {
+    return badRequest(`Role must be one of: ${allowed.join(', ')}`);
+  }
+  return null;
+}
+
+function findPasswordProblem(password) {
+  if (!isNonEmptyString(password) || password.length < MIN_PASSWORD_LENGTH) {
+    return badRequest(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
+  }
+  return null;
+}
+
+// Booleans are type-checked rather than coerced: Boolean('false') is true, so
+// a string slipping through would silently invert the caller's intent.
+function findBooleanProblem(value, field) {
+  if (typeof value !== 'boolean') {
+    return badRequest(`${field} must be true or false`);
+  }
+  return null;
+}
+
 app.get('/api/users', superAdminOnly, (_req, res) => {
   try {
     res.json(getAllUsers().map(sanitizeUser));
@@ -240,17 +350,30 @@ app.get('/api/users', superAdminOnly, (_req, res) => {
 });
 
 app.post('/api/users', superAdminOnly, (req, res) => {
-  const { username, password, role, active } = req.body || {};
+  const body = req.body || {};
+  const { username, email, password, role, active, receiveEmailAlerts } = body;
 
-  if (!username || !password || !role) {
-    return res.status(400).json({ error: 'Bad Request', message: 'username, password, and role are required' });
+  if (!isNonEmptyString(username) || !isNonEmptyString(email) || !isNonEmptyString(role)) {
+    return res
+      .status(400)
+      .json({ error: 'Bad Request', message: 'username, email, password, and role are required' });
   }
-  if (findUserByUsername(username)) {
-    return res.status(409).json({ error: 'Conflict', message: 'Username already exists' });
+
+  const problem =
+    findUsernameProblem(username) ||
+    findEmailProblem(email) ||
+    findRoleProblem(role) ||
+    findPasswordProblem(password) ||
+    (active !== undefined && findBooleanProblem(active, 'active')) ||
+    (receiveEmailAlerts !== undefined &&
+      findBooleanProblem(receiveEmailAlerts, 'receiveEmailAlerts'));
+
+  if (problem) {
+    return res.status(problem.status).json(problem.body);
   }
 
   try {
-    const newUser = createUser({ username, password, role, active });
+    const newUser = createUser({ username, email, password, role, active, receiveEmailAlerts });
     res.status(201).json(sanitizeUser(newUser));
   } catch (err) {
     res.status(500).json({ error: 'Internal Server Error', message: err.message });
@@ -263,20 +386,47 @@ app.put('/api/users/:id', superAdminOnly, (req, res) => {
     return res.status(404).json({ error: 'Not Found', message: 'User not found' });
   }
 
-  const { username, password, role, active } = req.body || {};
+  const body = req.body || {};
+  const { username, email, password, role, active, receiveEmailAlerts } = body;
 
-  if (username) {
-    const conflict = findUserByUsername(username);
-    if (conflict && conflict.id !== existing.id) {
-      return res.status(409).json({ error: 'Conflict', message: 'Username already exists' });
-    }
+  // This route applies partial updates — the Users page's activate/deactivate
+  // toggle sends only { active } — so each field is validated only when the
+  // caller actually supplies it. "Username and email are mandatory" is
+  // therefore enforced as an invariant on the resulting record rather than as
+  // required keys on every request body: either may be changed, but never
+  // cleared, and a record that somehow lacks a valid one cannot be updated
+  // until one is supplied.
+  const problem =
+    ('username' in body
+      ? findUsernameProblem(username, existing.id)
+      : !isValidUsername(existing.username) &&
+        badRequest('This account has no valid username. Include a valid "username" field to set one.')) ||
+    ('email' in body
+      ? findEmailProblem(email, existing.id)
+      : !isValidEmail(existing.email) &&
+        badRequest('This account has no valid email address. Include a valid "email" field to set one.')) ||
+    ('role' in body && findRoleProblem(role)) ||
+    // Only validated when present. The Edit User form omits the key entirely
+    // when the password box is left blank, which is what "leave the existing
+    // password unchanged" looks like on the wire.
+    ('password' in body && findPasswordProblem(password)) ||
+    ('active' in body && findBooleanProblem(active, 'active')) ||
+    ('receiveEmailAlerts' in body &&
+      findBooleanProblem(receiveEmailAlerts, 'receiveEmailAlerts'));
+
+  if (problem) {
+    return res.status(problem.status).json(problem.body);
   }
 
   const updates = {};
   if (username !== undefined) updates.username = username;
-  if (password !== undefined) updates.password = password;
+  if (email !== undefined) updates.email = email;
+  // Guarded on a non-empty string rather than !== undefined: an empty value
+  // must never reach the store, which would write it through unhashed.
+  if (isNonEmptyString(password)) updates.password = password;
   if (role !== undefined) updates.role = role;
   if (active !== undefined) updates.active = active;
+  if (receiveEmailAlerts !== undefined) updates.receiveEmailAlerts = receiveEmailAlerts;
 
   try {
     const updated = updateUser(req.params.id, updates);
@@ -448,6 +598,35 @@ app.post('/api/_meta/test-connection', requireAuth, async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Server monitoring — Phase 7. These routes are thin: they read a snapshot
+// from the monitoring service and serialize it. All scheduling, probing, and
+// state logic lives in services/, deliberately out of the request path.
+//
+// Registered here, ahead of the app.all('/api/*') catch-all below, so Express
+// matches them before the generic Mirth proxy would swallow them.
+//
+// NOTE on paths: monitoring health is served at /api/monitoring/status, NOT
+// /api/server/status. The latter is already a live proxy route into Mirth's
+// own /server/status, relied on by the sidebar connection indicator
+// (App.jsx) and the Server Status page (ServerStatus.jsx). Shadowing it here
+// would silently break both.
+// ---------------------------------------------------------------------------
+
+app.get('/api/monitoring/status', requireAuth, (_req, res) => {
+  res.json({
+    ...monitoringService.getStatus(),
+    // Whether the scheduler loop is live. Composed here rather than inside the
+    // service so the service never has to depend on the scheduler that drives
+    // it — that dependency only runs one way.
+    monitoringActive: scheduler.isRunning(),
+  });
+});
+
+app.get('/api/alerts', requireAuth, (_req, res) => {
+  res.json(monitoringService.getAlerts());
+});
+
 // Shared forwarding body used by both the gated channel-action routes below
 // and the generic catch-all — extracted so RBAC can be inserted ahead of it
 // for specific paths without duplicating or altering the forwarding logic
@@ -569,4 +748,13 @@ app.listen(PROXY_PORT, () => {
   console.log(`Forwarding /api/* -> ${MIRTH_BASE_URL}`);
   console.log(SECURITY_BANNER);
   printRoutePermissionTable();
+
+  // Started only once the proxy is actually accepting connections, so the
+  // first probe never races the boot sequence. MONITOR_ENABLED=false skips it
+  // for test runs where an unreachable Mirth would log a failure every cycle.
+  if (monitoringConfig.enabled) {
+    scheduler.start();
+  } else {
+    console.log('[monitor] disabled via MONITOR_ENABLED=false');
+  }
 });

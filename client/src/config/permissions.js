@@ -26,7 +26,8 @@ export const PERMISSIONS = Object.freeze({
       'channel-detail',
       'messages',
       'settings',
-      'server'
+      'server',
+      'alerts'
     ],
     canControlChannels:   true,
     canManageUsers:       false,

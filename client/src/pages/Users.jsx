@@ -177,18 +177,24 @@ export default function Users() {
                 </button>
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-                <table className="w-full min-w-[640px] border-collapse text-sm">
+              <div className="overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+                <table className="w-full border-collapse text-sm">
                   <thead className="sticky top-0 z-10 bg-white dark:bg-slate-900">
                     <tr className="border-b border-gray-200 text-left dark:border-slate-800">
                       <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-500">
                         Username
                       </th>
                       <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-500">
+                        Email Address
+                      </th>
+                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-500">
                         Role
                       </th>
                       <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-500">
-                        Status
+                        Active
+                      </th>
+                      <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-500">
+                        Receive Email Alerts
                       </th>
                       <th className="px-4 py-3 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-500">
                         Created
@@ -217,11 +223,12 @@ export default function Users() {
                               <div
                                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold text-white ${roleStyle(user.role).avatar}`}
                               >
-                                {user.username.charAt(0).toUpperCase()}
+                                {(user.username || '?').charAt(0).toUpperCase()}
                               </div>
                               <span className="font-medium text-gray-900 dark:text-slate-100">{user.username}</span>
                             </div>
                           </td>
+                          <td className="break-all px-4 py-3 text-gray-500 dark:text-slate-400">{user.email}</td>
                           <td className="px-4 py-3">
                             <span
                               className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${roleStyle(user.role).badge}`}
@@ -239,6 +246,19 @@ export default function Users() {
                               <span className="inline-flex items-center gap-1.5 text-sm font-medium text-red-600 dark:text-red-400">
                                 <span className="h-2 w-2 rounded-full bg-red-500" />
                                 Inactive
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            {user.receiveEmailAlerts ? (
+                              <span className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-600 dark:text-emerald-400">
+                                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                                Enabled
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 text-sm font-medium text-gray-500 dark:text-slate-400">
+                                <span className="h-2 w-2 rounded-full bg-gray-400" />
+                                Disabled
                               </span>
                             )}
                           </td>

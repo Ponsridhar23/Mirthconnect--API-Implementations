@@ -3,66 +3,12 @@
     {
       "id": "1",
       "username": "Superadmin",
+      "email": "monitoringdemo30@outlook.com",
       "password": "$2b$10$X5kJ3aXbVaOy3jzxbQQ/tuj/b3JdAd3VIRpkvdGNeuAknSxxxn7Dm",
       "role": "SUPER_ADMIN",
       "active": true,
+      "receiveEmailAlerts": true,
       "createdAt": "2026-07-01T00:00:00.000Z"
-    },
-    {
-      "id": "03e380e4-11e5-4f4a-8283-5f306115f952",
-      "username": "Ram",
-      "password": "$2b$10$kfboNa8/a9NvIcYIfFallez5.tC7A0l08JR2AD3y2YMPg4kAkYwVi",
-      "role": "ADMINISTRATOR",
-      "active": true,
-      "createdAt": "2026-07-27T05:00:34.689Z"
-    },
-    {
-      "id": "ba477ff7-8c52-4814-b656-7d0378ea4ce8",
-      "username": "Ram1234",
-      "password": "$2b$10$n/Emh0kvTGyZ8oyeXUf/QOeuJqt4x9qGv7DbpddALi8Fy1396qR/G",
-      "role": "ADMINISTRATOR",
-      "active": true,
-      "createdAt": "2026-07-27T05:13:32.475Z"
-    },
-    {
-      "id": "0376254e-64ee-413f-91ea-b9c6625b1390",
-      "username": "Kumar_tester",
-      "password": "$2b$10$lvWkRYoTxDJ2HRxhSsyB4eyPlOgtxg2jY07R0V5zLlqBF.1GZ03uG",
-      "role": "READONLY",
-      "active": true,
-      "createdAt": "2026-07-27T07:50:54.824Z"
-    },
-    {
-      "id": "99bdb7d7-7594-486e-9f99-77f5621e8cf8",
-      "username": "Kumar_admin",
-      "password": "$2b$10$dXL6QhzN5iYFOea1.eceD.rHynw.SNqYWjdYKO9JnaszpaF5BaRhq",
-      "role": "ADMINISTRATOR",
-      "active": true,
-      "createdAt": "2026-07-27T09:43:01.492Z"
-    },
-    {
-      "id": "5a7d4e48-d195-43ab-bd0c-7c84892afe09",
-      "username": "Ram_dev",
-      "password": "$2b$10$Bx0VmTgdCItWEkRAI6InUur1EyhIEz6yEC6OQ215phtc.IOV/0M4O",
-      "role": "DEVELOPER",
-      "active": true,
-      "createdAt": "2026-07-27T10:24:20.596Z"
-    },
-    {
-      "id": "ef16933a-3088-4a92-aefa-50a8717e863d",
-      "username": "ram_test",
-      "password": "$2b$10$A7zTP7Cf2Do70/Irh7gzXeZo63h05q4ROg0xUMM3nGfMyPIcjXPyy",
-      "role": "DEVELOPER",
-      "active": true,
-      "createdAt": "2026-07-27T13:30:53.603Z"
-    },
-    {
-      "id": "bf91cba3-527f-485c-b7e1-f59bd5cbab5a",
-      "username": "mani_dev",
-      "password": "$2b$10$kncGVFb92mjDVH73Tw5eRuoIgop3ISGDT0N807OYR3eHnQLIBy1.S",
-      "role": "READONLY",
-      "active": true,
-      "createdAt": "2026-07-27T14:27:22.289Z"
     }
   ]
 }

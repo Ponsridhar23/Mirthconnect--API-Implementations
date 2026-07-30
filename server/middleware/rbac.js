@@ -89,6 +89,7 @@ function requireRole(...allowedRoles) {
     req.user = {
       id: decoded.id,
       username: decoded.username,
+      email: decoded.email,
       role: decoded.role,
     };
     next();
