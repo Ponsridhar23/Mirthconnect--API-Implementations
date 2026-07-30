@@ -8,11 +8,15 @@
  * utils/jwt.js (server.js owns the one dotenv.config() call).
  */
 
+// MIRTH_USERNAME / MIRTH_PASSWORD intentionally have no defaults — a hardcoded
+// fallback credential is a secret committed to source control. server.js
+// validates their presence at startup and exits if either is missing, so by the
+// time this module is used they are guaranteed to be set.
 const {
   MIRTH_HOST = 'localhost',
   MIRTH_PORT = '8443',
-  MIRTH_USERNAME = 'admin',
-  MIRTH_PASSWORD = 'admin',
+  MIRTH_USERNAME,
+  MIRTH_PASSWORD,
 
   MONITOR_SERVER_NAME = 'Local Server',
   MONITOR_BASE_URL,

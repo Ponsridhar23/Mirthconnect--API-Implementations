@@ -31,11 +31,16 @@ const {
   MIN_USERNAME_LENGTH,
 } = require('./utils/validators');
 
+// Host/port/origin carry defaults because they are not secrets and a wrong
+// value fails loudly and harmlessly. Credentials deliberately have none — a
+// hardcoded fallback password is a credential committed to source control, and
+// it also masks a misconfigured .env by appearing to work until Mirth rejects
+// the request.
 const {
   MIRTH_HOST = 'localhost',
   MIRTH_PORT = '8443',
-  MIRTH_USERNAME = 'admin',
-  MIRTH_PASSWORD = 'Sridhar@2001',
+  MIRTH_USERNAME,
+  MIRTH_PASSWORD,
   PROXY_PORT = '3001',
   CLIENT_ORIGIN = 'http://localhost:5173',
 } = process.env;
@@ -48,7 +53,22 @@ function validateUsersFileExists() {
   }
 }
 
+// Fail fast rather than booting into a state where every forwarded request and
+// every health check returns 401. Same exit-at-startup pattern as the users
+// file check above.
+function validateRequiredEnv() {
+  const missing = ['MIRTH_USERNAME', 'MIRTH_PASSWORD'].filter((key) => !process.env[key]);
+  if (missing.length > 0) {
+    console.error(
+      `FATAL: missing required environment variable(s): ${missing.join(', ')}.\n` +
+        '       Set them in server/.env — see server/.env.example for the full list.'
+    );
+    process.exit(1);
+  }
+}
+
 validateUsersFileExists();
+validateRequiredEnv();
 
 const MIRTH_BASE_URL = `https://${MIRTH_HOST}:${MIRTH_PORT}/api`;
 
@@ -91,10 +111,17 @@ app.get('/health', (_req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Auth: validate against the .env-configured Mirth credentials, confirm
-// Mirth itself is reachable, then issue a session JWT. This is a proxy-only
-// concept — Mirth has no idea a JWT exists. All other /api/* routes require
-// this token; the actual outbound Mirth calls still use Basic Auth from .env.
+// Auth: validate credentials against server/data/users.json, then issue a
+// session JWT. This is a proxy-only concept — Mirth has no idea a JWT exists.
+// All other /api/* routes require this token; the actual outbound Mirth calls
+// still use Basic Auth from .env.
+//
+// Login deliberately does NOT contact Mirth. This portal exists to report on
+// Mirth's health, so it has to stay usable precisely when Mirth is
+// unreachable — a login that probed Mirth would lock operators out at the
+// exact moment they needed the outage view. Mirth reachability is surfaced
+// where it belongs: the sidebar connection indicator, the Server Status page,
+// and GET /api/monitoring/status.
 // ---------------------------------------------------------------------------
 
 /*
@@ -104,11 +131,13 @@ app.get('/health', (_req, res) => {
  * Role included in JWT payload for future RBAC middleware
  * Phase 3: RBAC middleware + role-based frontend access
  * Phase 6: username is the sole login identifier. email is mandatory and
- *   unique on every account, but exists only as a destination for the future
- *   Outlook SMTP alert notifications — it is never used to authenticate.
+ *   unique on every account, but exists only as a destination for the
+ *   Outlook/SMTP alert notifications — it is never used to authenticate.
+ * Phase 8: the Mirth liveness probe was removed. Authentication depends only
+ *   on users.json, bcrypt, and JWT signing — never on Mirth availability.
  */
 
-async function loginHandler(req, res) {
+function loginHandler(req, res) {
   const { username, password } = req.body || {};
 
   if (!username || !password) {
@@ -137,23 +166,6 @@ async function loginHandler(req, res) {
       success: false,
       message: 'Your account has been deactivated. Contact your administrator.',
       code: 'ACCOUNT_DEACTIVATED',
-    });
-  }
-
-  try {
-    // Confirmed against a live 4.5.2 server: /users/currentUser 404s, the
-    // real path is /users/current.
-    const response = await mirthClient().get('/users/current', { timeout: 8000 });
-    if (response.status < 200 || response.status >= 300) {
-      return res.status(503).json({
-        error: 'Service Unavailable',
-        message: `Cannot connect to Mirth Connect server. Please ensure the server is running at ${MIRTH_HOST}:${MIRTH_PORT}.`,
-      });
-    }
-  } catch (err) {
-    return res.status(503).json({
-      error: 'Service Unavailable',
-      message: `Cannot connect to Mirth Connect server. Please ensure the server is running at ${MIRTH_HOST}:${MIRTH_PORT}.`,
     });
   }
 

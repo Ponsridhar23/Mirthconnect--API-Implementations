@@ -395,6 +395,27 @@ export async function testConnection({ host, port, username, password }) {
 }
 
 // ---------------------------------------------------------------------------
+// Server monitoring
+//
+// These two are the proxy's OWN endpoints, not Mirth passthroughs, so they
+// return plain JSON and need none of the XStream normalization above.
+//
+// Note /api/monitoring/status is deliberately distinct from /api/server/status
+// (fetchServerStatus, further up) — the latter proxies through to Mirth and
+// backs the sidebar connection indicator.
+// ---------------------------------------------------------------------------
+
+export async function fetchMonitoringStatus() {
+  const { data } = await client.get('/api/monitoring/status');
+  return data;
+}
+
+export async function fetchServerAlerts() {
+  const { data } = await client.get('/api/alerts');
+  return Array.isArray(data) ? data : [];
+}
+
+// ---------------------------------------------------------------------------
 // User management
 // ---------------------------------------------------------------------------
 

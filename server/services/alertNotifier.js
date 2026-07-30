@@ -36,8 +36,22 @@ function classifyTransition({ changed, previous, current }) {
   return null;
 }
 
+/**
+ * Compact, unambiguous timestamp for email subjects: "2026-07-30 15:42 UTC".
+ *
+ * The subject carries the event time because mail clients thread by subject —
+ * two outages with an identical subject collapse into one conversation, and the
+ * second alert becomes invisible to the recipient.
+ */
+function subjectStamp(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return ` — ${d.toISOString().replace('T', ' ').slice(0, 16)} UTC`;
+}
+
 function buildOutageEmail(status) {
-  const subject = `[MirthOps] ${status.serverName} is DOWN`;
+  const subject = `[MirthOps] ${status.serverName} is DOWN${subjectStamp(status.lastStatusChangeAt)}`;
   const lines = [
     `${status.serverName} is not responding.`,
     '',
@@ -58,7 +72,7 @@ function buildOutageEmail(status) {
 }
 
 function buildRecoveryEmail(status) {
-  const subject = `[MirthOps] ${status.serverName} has RECOVERED`;
+  const subject = `[MirthOps] ${status.serverName} has RECOVERED${subjectStamp(status.lastStatusChangeAt)}`;
   const lines = [
     `${status.serverName} is responding again.`,
     '',

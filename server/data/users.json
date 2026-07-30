@@ -3,12 +3,22 @@
     {
       "id": "1",
       "username": "Superadmin",
-      "email": "monitoringdemo30@outlook.com",
+      "email": "mirthopsmonitoring@gmail.com",
       "password": "$2b$10$X5kJ3aXbVaOy3jzxbQQ/tuj/b3JdAd3VIRpkvdGNeuAknSxxxn7Dm",
       "role": "SUPER_ADMIN",
       "active": true,
       "receiveEmailAlerts": true,
       "createdAt": "2026-07-01T00:00:00.000Z"
+    },
+    {
+      "id": "f1eee3fc-6e51-45d5-860a-3a85a124128c",
+      "username": "Ram_dev",
+      "email": "monitoringdemo30@outlook.com",
+      "password": "$2b$10$eDOzQla7F6F56HnQ4Q6DkOGwtBpQOBEk0FLujrxRZrcmP8K8VPWOy",
+      "role": "SUPER_ADMIN",
+      "active": true,
+      "receiveEmailAlerts": true,
+      "createdAt": "2026-07-30T10:34:40.838Z"
     }
   ]
 }
